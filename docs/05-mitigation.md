@@ -55,3 +55,12 @@ Retrain the same model with `sample_weight=w`, then evaluate on the **same untou
 ## Fallback
 
 If reweighting is unstable, switch to per-group threshold adjustment (choose thresholds on a validation split to equalize TPR) and document the switch.
+
+When probability scores are available, **Reject Option Classification (ROC)**
+is an alternative post-processing mitigation in `templates/threshold_mitigate.py`
+(enable with `config.mitigation = "reject_option_classification"`). It selects
+an uncertainty band margin around the decision boundary `0.5` on a held-out
+validation split (never the final evaluation rows), scales the band per group
+by validation calibration error, moves uncertain predictions to the favorable
+label, and reports the same before/after gaps, accuracy cost, and deterministic
+verdict plus a nested `roc` object.

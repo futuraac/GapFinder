@@ -163,6 +163,29 @@ def _explain_post_check(files: dict[str, bytes]) -> list[str]:
             if not (isinstance(f, dict) and "feature" in f and "value" in f)]
 
 
+def _roc_errors(value) -> list[str]:
+    """Validate optional Reject Option Classification metadata."""
+    import math
+
+    if not isinstance(value, dict):
+        return ["mitigation_results.json roc must be a dict"]
+    errors = []
+    margin = value.get("margin")
+    if (isinstance(margin, bool) or not isinstance(margin, (int, float))
+            or not math.isfinite(margin) or not 0.0 <= margin <= 0.5):
+        errors.append("mitigation_results.json roc.margin must be a number in [0, 0.5]")
+    thresholds = value.get("thresholds")
+    if not isinstance(thresholds, dict) or not thresholds:
+        errors.append("mitigation_results.json roc.thresholds must be a non-empty dict")
+    else:
+        for g, t in thresholds.items():
+            if (isinstance(t, bool) or not isinstance(t, (int, float))
+                    or not math.isfinite(t) or not 0.0 <= t <= 0.5):
+                errors.append(
+                    f"mitigation_results.json roc.thresholds[{g!r}] must be a number in [0, 0.5]")
+    return errors
+
+
 def _mitigate_post_check(files: dict[str, bytes]) -> list[str]:
     parsed = _json_of(files, "mitigation_results.json")
     if not isinstance(parsed, dict):
@@ -175,6 +198,14 @@ def _mitigate_post_check(files: dict[str, bytes]) -> list[str]:
         errors.append("mitigation_results.json seed_range must be a dict")
     if parsed.get("verdict") not in ("improved", "mixed", "no_improvement"):
         errors.append("mitigation_results.json verdict must be improved|mixed|no_improvement")
+    method = parsed.get("method")
+    if method == "reject_option_classification":
+        if "roc" not in parsed:
+            errors.append("mitigation_results.json missing 'roc' for reject_option_classification")
+        else:
+            errors.extend(_roc_errors(parsed.get("roc")))
+    elif "roc" in parsed:
+        errors.extend(_roc_errors(parsed.get("roc")))
     return errors
 
 
@@ -365,7 +396,12 @@ def threshold_mitigate_spec(data_path: str = "") -> StepSpec:
             "70% only. Write mitigation_results.json in the same schema as "
             "reweighting with method 'threshold_adjustment', the same "
             "deterministic verdict rule, and a caveat that per-group thresholds "
-            "may raise legal or policy concerns."
+            "may raise legal or policy concerns. When config.mitigation is "
+            "'reject_option_classification', instead fit a Reject Option "
+            "Classification uncertainty band on the validation split (never the "
+            "evaluation rows), report method 'reject_option_classification' with "
+            "a nested roc object (margin, thresholds, objective, reliability) "
+            "and the same before/after/delta/accuracy_cost/verdict schema."
         ),
         input_files=["/data/predictions.csv", "/data/flags.json", "/data/config.json"],
         expected_outputs={

@@ -62,6 +62,19 @@ Choose a separate decision threshold per group on a **validation split** (a seed
 
 Caveat to state in the report: applying different thresholds per group can raise legal or policy concerns in some domains. Present it as a diagnostic, not a recommendation to deploy.
 
+## Reject Option Classification (optional, Mode B with scores)
+
+Set `config.mitigation = "reject_option_classification"` to run post-processing
+Reject Option Classification instead of per-group thresholds in
+`templates/threshold_mitigate.py`. ROC fits an uncertainty band around the
+decision boundary `0.5` on the held-out validation split (never the evaluation
+rows): each group's band is scaled by its validation calibration error, and
+predictions inside the band are moved to the favorable label (`1`). The output
+keeps the same `mitigation_results.json` contract (`before`, `after`, `delta`,
+`seed_range`, `accuracy_cost`, `verdict`, `warnings`) with
+`method = "reject_option_classification"` and a nested `roc` object
+(`margin`, `thresholds`, `objective`, `reliability`).
+
 ## Honest limitations of Mode B
 
 - Cannot show why the model behaves this way (no SHAP).
