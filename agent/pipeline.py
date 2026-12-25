@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -190,6 +191,20 @@ def _cache_dir(cache_key: str, step: str) -> Path:
     return config.OUTPUTS_ROOT / ".cache" / cache_key / step
 
 
+def _write_cache_file(path: Path, content: bytes) -> None:
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(content)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
 def _load_cached_step(cache_key: str, step: str) -> dict[str, bytes] | None:
     expected = _CACHEABLE_STEPS.get(step)
     if not expected:
@@ -221,7 +236,7 @@ def _save_cached_step(cache_key: str, step: str, step_files: dict[str, bytes]) -
     step_dir = _cache_dir(cache_key, step)
     step_dir.mkdir(parents=True, exist_ok=True)
     for filename in expected:
-        (step_dir / filename).write_bytes(step_files[filename])
+        _write_cache_file(step_dir / filename, step_files[filename])
 
 
 def _run_one_step(step: str, data_ref: str, context: dict, sandbox_func,
