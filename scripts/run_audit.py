@@ -89,7 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", help="path to the dataset CSV")
     parser.add_argument("--target", required=True)
-    parser.add_argument("--sensitive", required=True)
+    parser.add_argument(
+        "--sensitive",
+        nargs="+",
+        required=True,
+        help="1 or 2 sensitive attribute columns (2 columns create composite 'A | B' groups)",
+    )
     parser.add_argument("--mode", choices=["train", "predictions"], default="train")
     parser.add_argument("--pred", default=None)
     parser.add_argument("--score", default=None)
@@ -118,10 +123,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if len(args.sensitive) > 2:
+        parser.error("--sensitive accepts at most 2 columns")
+    if len(args.sensitive) == 2 and args.sensitive[0] == args.sensitive[1]:
+        parser.error("--sensitive columns must be distinct")
+
+    sensitive_val = args.sensitive[0] if len(args.sensitive) == 1 else list(args.sensitive)
+
     cfg = {
         "mode": args.mode,
         "target_col": args.target,
-        "sensitive_col": args.sensitive,
+        "sensitive_col": sensitive_val,
         "exclude_columns": list(args.exclude),
     }
     if args.mode == "predictions":

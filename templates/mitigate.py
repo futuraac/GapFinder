@@ -92,10 +92,21 @@ def to_binary_01(values, warn):
     return np.array([mapping[str(v)] for v in values], dtype=int)
 
 
+def _resolve_sensitive_cols(raw) -> list[str]:
+    if isinstance(raw, list):
+        cols = [str(c).strip() for c in raw if str(c).strip()]
+        if len(cols) > 2:
+            raise ValueError("at most 2 sensitive columns are supported")
+        return cols or ["group"]
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip()]
+    return ["group"]
+
+
 def build_data(data_path: str, config: dict):
     """Preprocess + feature frame exactly like baseline.py."""
     target_col = config.get("target_col", "target") or "target"
-    sensitive_col = config.get("sensitive_col", "group") or "group"
+    sensitive_cols = _resolve_sensitive_cols(config.get("sensitive_col", "group"))
     exclude_extra = config.get("exclude_columns", []) or []
 
     df = pd.read_csv(data_path)
@@ -103,15 +114,23 @@ def build_data(data_path: str, config: dict):
         raise ValueError(f"missing target column {target_col!r} required by mitigate")
     y = to_binary_01(df[target_col], warnings)
 
-    if sensitive_col not in df.columns:
-        warnings.append(f"sensitive column {sensitive_col!r} not found; using first string column")
-        sensitive_col = df.select_dtypes(include="object").columns[0]
-    groups = df[sensitive_col].astype(str)
+    missing_sens = [c for c in sensitive_cols if c not in df.columns]
+    if missing_sens:
+        if len(sensitive_cols) == 1:
+            warnings.append(
+                f"sensitive column {sensitive_cols[0]!r} not found; using first string column"
+            )
+            sensitive_cols = [df.select_dtypes(include="object").columns[0]]
+        else:
+            raise ValueError(f"missing sensitive column(s) {missing_sens!r} required by mitigate")
+    if len(sensitive_cols) == 1:
+        groups = df[sensitive_cols[0]].astype(str)
+    else:
+        groups = df[sensitive_cols[0]].astype(str) + " | " + df[sensitive_cols[1]].astype(str)
+    sensitive_col = sensitive_cols[0] if len(sensitive_cols) == 1 else sensitive_cols
 
     exclude = {"target", "group", "row_id", "id", target_col}
-    exclude = exclude | set(exclude_extra)
-    if sensitive_col not in exclude:
-        exclude.add(sensitive_col)
+    exclude = exclude | set(exclude_extra) | set(sensitive_cols)
     feature_cols = [c for c in df.columns if c not in exclude]
 
     X_all = pd.DataFrame(index=df.index)

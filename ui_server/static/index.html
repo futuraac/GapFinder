@@ -116,6 +116,14 @@
         </div>
       </div>
 
+      <div class="row">
+        <div>
+          <div class="lbl-row"><label for="sensitive-secondary">Secondary sensitive attribute (optional)</label></div>
+          <select id="sensitive-secondary"><option value="">(none — single attribute)</option></select>
+        </div>
+        <div></div>
+      </div>
+
       <div id="pred-block" style="display:none">
         <div class="row">
           <div><label>Prediction column</label><select id="pred"></select></div>
@@ -361,6 +369,7 @@ $("file").addEventListener("change", (e) => {
 
     clearSelect($("target"), columns, undefined, tSet);
     clearSelect($("sensitive"), columns, undefined, sSet);
+    clearSelect($("sensitive-secondary"), columns, "(none — single attribute)", sSet);
     clearSelect($("pred"), columns);
     clearSelect($("score"), columns, "(none)");
 
@@ -425,7 +434,13 @@ $("mode").addEventListener("change", () => {
 
 function buildConfig() {
   const mode = $("mode").value;
-  const cfg = { mode, target_col: $("target").value, sensitive_col: $("sensitive").value };
+  const primarySens = $("sensitive").value;
+  const secondarySens = $("sensitive-secondary").value;
+  if (secondarySens && secondarySens === primarySens) {
+    return {err:"Secondary sensitive attribute must differ from the primary sensitive attribute."};
+  }
+  const sensitiveCol = secondarySens ? [primarySens, secondarySens] : primarySens;
+  const cfg = { mode, target_col: $("target").value, sensitive_col: sensitiveCol };
   if (mode === "predictions") {
     if (!$("heldout").checked) return {err:"Please confirm these predictions come from data the model was not trained on."};
     cfg.pred_col = $("pred").value;

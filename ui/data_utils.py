@@ -60,7 +60,9 @@ def validate_upload(filename: str | None, size: int | None, *, max_mb: int = MAX
 
 
 def collect_config(mode: str, columns: list[str], *, target_col: str | None = None,
-                   sensitive_col: str | None = None, pred_col: str | None = None,
+                   sensitive_col: str | list[str] | None = None,
+                   secondary_sensitive_col: str | None = None,
+                   pred_col: str | None = None,
                    score_col: str | None = None, positive_label: str | None = None,
                    exclude_columns: list[str] | None = None,
                    held_out_confirmed: bool = False) -> tuple[dict, str | None]:
@@ -69,7 +71,7 @@ def collect_config(mode: str, columns: list[str], *, target_col: str | None = No
     if not columns:
         return {}, "No columns found in the uploaded CSV."
 
-    def _require(columns: list[str], name: str, field: str) -> str | None:
+    def _require(columns: list[str], name: str, field: str | None) -> str | None:
         if not field:
             return f"Please select the {name} column."
         if field not in columns:
@@ -79,9 +81,28 @@ def collect_config(mode: str, columns: list[str], *, target_col: str | None = No
     err = _require(columns, "target", target_col)
     if err:
         return {}, err
-    err = _require(columns, "sensitive attribute", sensitive_col)
+
+    if isinstance(sensitive_col, list):
+        sens_list = [str(c).strip() for c in sensitive_col if str(c).strip()]
+        if len(sens_list) > 2:
+            return {}, "At most 2 sensitive attribute columns are supported."
+        primary_sens = sens_list[0] if sens_list else None
+        secondary_sens = sens_list[1] if len(sens_list) == 2 else (secondary_sensitive_col or None)
+    else:
+        primary_sens = sensitive_col
+        secondary_sens = secondary_sensitive_col or None
+
+    err = _require(columns, "sensitive attribute", primary_sens)
     if err:
         return {}, err
+    if secondary_sens:
+        if secondary_sens not in columns:
+            return {}, f"The secondary sensitive attribute column {secondary_sens!r} was not found in the uploaded CSV."
+        if secondary_sens == primary_sens:
+            return {}, "Secondary sensitive attribute must be different from the primary sensitive attribute."
+        sensitive_value: str | list[str] = [primary_sens, secondary_sens]  # type: ignore[list-item]
+    else:
+        sensitive_value = primary_sens  # type: ignore[assignment]
 
     mode = (mode or "train").strip().lower()
     if mode == "predictions":
@@ -97,14 +118,14 @@ def collect_config(mode: str, columns: list[str], *, target_col: str | None = No
             "target_col": target_col,
             "pred_col": pred_col,
             "score_col": score_col or None,
-            "sensitive_col": sensitive_col,
+            "sensitive_col": sensitive_value,
             "positive_label": positive_label or None,
         }
     else:
         cfg = {
             "mode": "train",
             "target_col": target_col,
-            "sensitive_col": sensitive_col,
+            "sensitive_col": sensitive_value,
             "exclude_columns": list(exclude_columns or []),
         }
     return cfg, None

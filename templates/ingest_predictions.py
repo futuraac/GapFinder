@@ -75,17 +75,30 @@ def label_mapping(labels, positive_label):
     return {uniq[1]: 1, uniq[0]: 0}, uniq
 
 
+def _resolve_sensitive_cols(raw) -> list[str]:
+    if isinstance(raw, list):
+        cols = [str(c).strip() for c in raw if str(c).strip()]
+        if len(cols) > 2:
+            fail("missing_columns", "config supports at most 2 sensitive columns")
+        return cols
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip()]
+    return []
+
+
 def main() -> None:
     config = load_config()
     target_col = config.get("target_col")
     pred_col = config.get("pred_col")
-    sensitive_col = config.get("sensitive_col")
+    sensitive_cols = _resolve_sensitive_cols(config.get("sensitive_col"))
     score_col = config.get("score_col")
     positive_label = config.get("positive_label")
     min_n = int(config.get("min_n", DEFAULT_MIN_N) or DEFAULT_MIN_N)
 
     warnings: list[str] = []
-    missing = [c for c in (target_col, pred_col, sensitive_col) if not c]
+    missing = [c for c in (target_col, pred_col) if not c]
+    if not sensitive_cols:
+        missing.append(None)
     if missing:
         fail("missing_columns", f"config is missing required columns: {missing}")
 
@@ -94,7 +107,7 @@ def main() -> None:
         fail("missing_columns", f"expected exactly one CSV in /data, found {csvs}")
     df = pd.read_csv(csvs[0])
 
-    required = [target_col, pred_col, sensitive_col]
+    required = [target_col, pred_col, *sensitive_cols]
     not_in = [c for c in required if c not in df.columns]
     if not_in:
         fail("missing_columns", f"columns not found in the CSV: {not_in}")
@@ -175,7 +188,11 @@ def main() -> None:
             warnings.append(f"clipped/ignored {n_out} score(s) outside [0, 1]")
         y_prob = y_prob.clip(0.0, 1.0)
 
-    groups = df[sensitive_col].astype(str)
+    if len(sensitive_cols) == 1:
+        groups = df[sensitive_cols[0]].astype(str)
+    else:
+        groups = df[sensitive_cols[0]].astype(str) + " | " + df[sensitive_cols[1]].astype(str)
+    sensitive_col = sensitive_cols[0] if len(sensitive_cols) == 1 else sensitive_cols
     for g, c in groups.value_counts().items():
         if c < min_n:
             warnings.append(f"unreliable_group: group {g!r} has n={c} (<{min_n})")
