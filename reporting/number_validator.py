@@ -96,6 +96,9 @@ def extract_numbers(text: str) -> list[tuple[str, float, bool]]:
         if not math.isfinite(value):
             continue
         is_pct = end < len(text) and text[end] == "%"
+        if is_pct and re.match(r"%\s*ci\b", text[end:], re.IGNORECASE):
+            # "95% CI" is a confidence-interval label, not a measured percentage.
+            continue
         found.append((token, value, is_pct))
     return found
 

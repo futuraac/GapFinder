@@ -151,12 +151,28 @@ def template_report(facts: dict, config: dict | None = None) -> str:
 
     lines.append("## 2. Subgroup Results")
     lines.append("")
-    lines.append("| Group | n | Accuracy | Recall (TPR) | Precision | FPR | Selection rate |")
-    lines.append("|---|---|---|---|---|---|---|")
+    lines.append(
+        "| Group | n | Accuracy | Recall (TPR) | Recall 95% CI | Precision | FPR "
+        "| Selection rate | Selection rate 95% CI |"
+    )
+    lines.append("|---|---|---|---|---|---|---|---|---|")
     for g, m in groups.items():
+        rec_ci = m.get("recall_ci")
+        rec_ci_s = (
+            f"[{_pct(rec_ci['low'])}, {_pct(rec_ci['high'])}]"
+            if isinstance(rec_ci, dict) and rec_ci.get("low") is not None and rec_ci.get("high") is not None
+            else "—"
+        )
+        sel_ci = m.get("selection_rate_ci")
+        sel_ci_s = (
+            f"[{_pct(sel_ci['low'])}, {_pct(sel_ci['high'])}]"
+            if isinstance(sel_ci, dict) and sel_ci.get("low") is not None and sel_ci.get("high") is not None
+            else "—"
+        )
         lines.append(
             f"| {g} | {m.get('n')} | {_pct(m.get('accuracy'))} | {_pct(m.get('recall'))} "
-            f"| {_pct(m.get('precision'))} | {_pct(m.get('fpr'))} | {_pct(m.get('selection_rate'))} |"
+            f"| {rec_ci_s} | {_pct(m.get('precision'))} | {_pct(m.get('fpr'))} "
+            f"| {_pct(m.get('selection_rate'))} | {sel_ci_s} |"
         )
     lines.append("")
     for w in (gm.get("warnings") or []):
@@ -167,10 +183,10 @@ def template_report(facts: dict, config: dict | None = None) -> str:
     fl = flags.get("flags") or []
     if fl:
         lines.append(
-            "| Metric | Gap | Severity | Worse group | Better group | "
+            "| Metric | Gap | 95% CI | Severity | Worse group | Better group | "
             "Group ranking (worst → best) |"
         )
-        lines.append("|---|---|---|---|---|---|")
+        lines.append("|---|---|---|---|---|---|---|")
         for f in fl:
             group_values = f.get("group_values")
             ranking = " → ".join(
@@ -183,8 +199,15 @@ def template_report(facts: dict, config: dict | None = None) -> str:
             if not ranking:
                 ranking = "—"
 
+            gap_ci = ((gm.get("gaps") or {}).get(f.get("metric")) or {}).get("gap_ci")
+            gap_ci_s = (
+                f"[{_fmt(gap_ci['low'])}, {_fmt(gap_ci['high'])}]"
+                if isinstance(gap_ci, dict) and gap_ci.get("low") is not None and gap_ci.get("high") is not None
+                else "—"
+            )
+
             lines.append(
-                f"| {_gap_name(f.get('metric'))} | {_fmt(f.get('gap'))} | {f.get('severity')} "
+                f"| {_gap_name(f.get('metric'))} | {_fmt(f.get('gap'))} | {gap_ci_s} | {f.get('severity')} "
                 f"| {f.get('worse_group')} | {f.get('better_group')} | {ranking} |"
             )
     else:

@@ -456,3 +456,98 @@ class TestCalibrationMetrics:
 
         with pytest.raises(ValueError, match="no calibration curve data"):
             calibration_curve_chart({"groups": {"A": {"calibration_curve": []}}}, str(png))
+
+
+class TestBootstrapConfidenceIntervals:
+    def test_bootstrap_cis_deterministic_and_bracket_point_estimates(self):
+        dat = make_synthetic(n_rows=400, seed=11)
+        preds = make_predictions(
+            dat["group"].to_numpy(), dat["target"].to_numpy(),
+            recall_a=0.88, recall_b=0.62, fpr=0.10, seed=3,
+        )
+        out1 = GM.compute_group_metrics(preds, n_bootstrap=500, random_state=42)
+        out2 = GM.compute_group_metrics(preds, n_bootstrap=500, random_state=42)
+        assert out1["overall"]["ci_level"] == 0.95
+        assert out1["groups"]["A"]["recall_ci"] == out2["groups"]["A"]["recall_ci"]
+        assert out1["gaps"]["equal_opportunity"]["gap_ci"] == out2["gaps"]["equal_opportunity"]["gap_ci"]
+
+        for g_metrics in out1["groups"].values():
+            for metric in ("accuracy", "recall", "precision", "fpr", "selection_rate"):
+                ci = g_metrics[f"{metric}_ci"]
+                val = g_metrics[metric]
+                assert ci is not None
+                assert 0.0 <= ci["low"] <= val <= ci["high"] <= 1.0
+
+        for gap_info in out1["gaps"].values():
+            gci = gap_info["gap_ci"]
+            assert gci is not None
+            assert 0.0 <= gci["low"] <= gci["high"] <= 1.0
+
+    def test_small_cohort_has_wider_ci_than_large_cohort(self):
+        dat_large = make_synthetic(n_rows=800, seed=21)
+        preds_large = make_predictions(
+            dat_large["group"].to_numpy(), dat_large["target"].to_numpy(),
+            recall_a=0.80, recall_b=0.65, fpr=0.12, seed=5,
+        )
+        # Shrink group B to n=16 (< 30) while keeping group A large.
+        small_b = preds_large[preds_large["group"] == "B"].iloc[:16]
+        large_a = preds_large[preds_large["group"] == "A"]
+        preds_mixed = pd.concat([large_a, small_b], ignore_index=True)
+
+        out = GM.compute_group_metrics(preds_mixed, min_n=30, n_bootstrap=500, random_state=42)
+        assert any("unreliable_group" in w for w in out["warnings"])
+        width_a = out["groups"]["A"]["recall_ci"]["high"] - out["groups"]["A"]["recall_ci"]["low"]
+        width_b = out["groups"]["B"]["recall_ci"]["high"] - out["groups"]["B"]["recall_ci"]["low"]
+        assert width_b > width_a
+
+        sel_width_a = (
+            out["groups"]["A"]["selection_rate_ci"]["high"]
+            - out["groups"]["A"]["selection_rate_ci"]["low"]
+        )
+        sel_width_b = (
+            out["groups"]["B"]["selection_rate_ci"]["high"]
+            - out["groups"]["B"]["selection_rate_ci"]["low"]
+        )
+        assert sel_width_b > sel_width_a
+
+    def test_multiclass_bootstrap_cis_and_report_number_validator(self):
+        from reporting import number_validator, report as report_mod
+
+        preds = pd.DataFrame(
+            {
+                "y_true": [0, 1, 2, 0, 1, 2] * 10,
+                "y_pred": [0, 1, 2, 0, 1, 2] * 5 + [0, 0, 1, 0, 0, 1] * 5,
+                "group": ["A"] * 30 + ["B"] * 30,
+                "row_id": list(range(60)),
+            }
+        )
+        out = GM.compute_group_metrics(preds, min_n=30, n_bootstrap=200, random_state=42)
+        assert out["gaps"]["demographic_parity"]["gap_ci"] is not None
+        assert out["gaps"]["equal_opportunity"]["gap_ci"] is not None
+
+        facts = {
+            "group_metrics": out,
+            "flags": {
+                "flags": [
+                    {
+                        "metric": "equal_opportunity",
+                        "gap": out["gaps"]["equal_opportunity"]["gap"],
+                        "severity": "high",
+                        "worse_group": out["gaps"]["equal_opportunity"]["worse_group"],
+                        "better_group": out["gaps"]["equal_opportunity"]["better_group"],
+                        "group_values": out["gaps"]["equal_opportunity"]["group_values"],
+                    }
+                ],
+                "primary_gap": {
+                    "metric": "equal_opportunity",
+                    "gap": out["gaps"]["equal_opportunity"]["gap"],
+                    "worse_group": out["gaps"]["equal_opportunity"]["worse_group"],
+                },
+            },
+            "profile": {"sensitive_col": "group", "target_col": "target"},
+            "config": {"mode": "train"},
+        }
+        md = report_mod.template_report(facts)
+        assert "Recall 95% CI" in md
+        assert "Selection rate 95% CI" in md
+        assert number_validator.validate(md, facts) == []

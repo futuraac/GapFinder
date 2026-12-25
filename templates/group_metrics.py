@@ -17,10 +17,127 @@ import json
 import math
 import sys
 
+import numpy as np
 import pandas as pd
 from sklearn.metrics import brier_score_loss, roc_auc_score
 
-DEFAULTS = {"min_n": 30, "n_bins": 10}
+DEFAULTS = {"min_n": 30, "n_bins": 10, "n_bootstrap": 500, "random_state": 42}
+
+
+def _ci_bounds(values: np.ndarray | None) -> dict[str, float] | None:
+    """Return 95% percentile CI bounds {'low', 'high'} from finite samples."""
+    if values is None:
+        return None
+    valid = values[np.isfinite(values)]
+    if len(valid) < 2:
+        return None
+    lo, hi = np.percentile(valid, [2.5, 97.5])
+    return {"low": _as_float(lo), "high": _as_float(hi)}
+
+
+def _bootstrap_group_arrays(
+    yt_arr: np.ndarray,
+    yp_arr: np.ndarray,
+    classes: list[int],
+    is_multiclass: bool,
+    n_bootstrap: int,
+    rng: np.random.Generator,
+) -> tuple[dict[str, np.ndarray], dict[int, np.ndarray]]:
+    """Draw `n_bootstrap` resamples for one group and compute vectorized metric arrays."""
+    n = len(yt_arr)
+    idx = rng.integers(0, n, size=(n_bootstrap, n))
+    yt_b = yt_arr[idx]
+    yp_b = yp_arr[idx]
+    acc_b = (yt_b == yp_b).mean(axis=1).astype(float)
+
+    if not is_multiclass:
+        tp = ((yt_b == 1) & (yp_b == 1)).sum(axis=1)
+        fp = ((yt_b == 0) & (yp_b == 1)).sum(axis=1)
+        fn = ((yt_b == 1) & (yp_b == 0)).sum(axis=1)
+        tn = ((yt_b == 0) & (yp_b == 0)).sum(axis=1)
+
+        rec_denom = tp + fn
+        prec_denom = tp + fp
+        fpr_denom = fp + tn
+        rec_b = np.where(rec_denom > 0, tp / np.where(rec_denom > 0, rec_denom, 1), np.nan)
+        prec_b = np.where(prec_denom > 0, tp / np.where(prec_denom > 0, prec_denom, 1), np.nan)
+        fpr_b = np.where(fpr_denom > 0, fp / np.where(fpr_denom > 0, fpr_denom, 1), np.nan)
+        sel_b = (yp_b == 1).mean(axis=1).astype(float)
+        return {
+            "accuracy": acc_b,
+            "recall": rec_b,
+            "precision": prec_b,
+            "fpr": fpr_b,
+            "selection_rate": sel_b,
+        }, {}
+
+    rec_list: list[np.ndarray] = []
+    prec_list: list[np.ndarray] = []
+    fpr_list: list[np.ndarray] = []
+    per_class_sel_b: dict[int, np.ndarray] = {}
+    for cls in classes:
+        tp = ((yt_b == cls) & (yp_b == cls)).sum(axis=1)
+        fp = ((yt_b != cls) & (yp_b == cls)).sum(axis=1)
+        fn = ((yt_b == cls) & (yp_b != cls)).sum(axis=1)
+        tn = ((yt_b != cls) & (yp_b != cls)).sum(axis=1)
+
+        rec_d = tp + fn
+        prec_d = tp + fp
+        fpr_d = fp + tn
+        rec_list.append(np.where(rec_d > 0, tp / np.where(rec_d > 0, rec_d, 1), np.nan))
+        prec_list.append(np.where(prec_d > 0, tp / np.where(prec_d > 0, prec_d, 1), np.nan))
+        fpr_list.append(np.where(fpr_d > 0, fp / np.where(fpr_d > 0, fpr_d, 1), np.nan))
+        per_class_sel_b[cls] = (yp_b == cls).mean(axis=1).astype(float)
+
+    def _nanmean_stack(arrs: list[np.ndarray]) -> np.ndarray:
+        stacked = np.vstack(arrs)
+        valid_counts = np.isfinite(stacked).sum(axis=0)
+        sums = np.nansum(stacked, axis=0)
+        return np.where(valid_counts > 0, sums / np.where(valid_counts > 0, valid_counts, 1), np.nan)
+
+    sel_max = np.vstack(list(per_class_sel_b.values())).max(axis=0)
+    return {
+        "accuracy": acc_b,
+        "recall": _nanmean_stack(rec_list),
+        "precision": _nanmean_stack(prec_list),
+        "fpr": _nanmean_stack(fpr_list),
+        "selection_rate": sel_max,
+    }, per_class_sel_b
+
+
+def _bootstrap_gap_ci(series_by_group: dict[str, np.ndarray]) -> dict[str, float] | None:
+    """Compute 95% CI for max-minus-min gap across groups from stratified bootstrap arrays."""
+    if len(series_by_group) < 2:
+        return None
+    stacked = np.vstack(list(series_by_group.values()))
+    valid_counts = np.isfinite(stacked).sum(axis=0)
+    # Suppress all-NaN slice warnings by masking columns with <2 finite groups.
+    usable = valid_counts >= 2
+    if usable.sum() < 2:
+        return None
+    sub = stacked[:, usable]
+    hi = np.nanmax(sub, axis=0)
+    lo = np.nanmin(sub, axis=0)
+    return _ci_bounds(hi - lo)
+
+
+def _bootstrap_multiclass_dp_ci(
+    per_class_boot: dict[str, dict[int, np.ndarray]],
+    classes: list[int],
+) -> dict[str, float] | None:
+    """Compute 95% CI for max per-class OvR selection-rate gap across groups."""
+    if len(per_class_boot) < 2:
+        return None
+    cls_gaps: list[np.ndarray] = []
+    for cls in classes:
+        arrs = [sels[cls] for sels in per_class_boot.values() if cls in sels]
+        if len(arrs) < 2:
+            continue
+        stacked = np.vstack(arrs)
+        cls_gaps.append(np.nanmax(stacked, axis=0) - np.nanmin(stacked, axis=0))
+    if not cls_gaps:
+        return None
+    return _ci_bounds(np.vstack(cls_gaps).max(axis=0))
 
 
 def _as_float(value):
@@ -77,7 +194,13 @@ def _compute_calibration(
     return brier, _as_float(ece_sum), curve, None
 
 
-def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10) -> dict:
+def compute_group_metrics(
+    preds: pd.DataFrame,
+    min_n: int = 30,
+    n_bins: int = 10,
+    n_bootstrap: int = 500,
+    random_state: int = 42,
+) -> dict:
     """Compute overall + per-group metrics and three fairness gaps.
 
     `preds` must have columns: y_true, y_pred, group, row_id and optionally
@@ -134,6 +257,7 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
         "brier_score": overall_brier,
         "ece": overall_ece,
         "calibration_disparity": None,
+        "ci_level": 0.95 if n_bootstrap > 0 else None,
     }
 
     if is_multiclass:
@@ -145,6 +269,9 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
 
     groups: dict[str, dict] = {}
     per_class_sel: dict[str, dict[int, float]] = {}
+    rng = np.random.default_rng(random_state) if n_bootstrap > 0 else None
+    boot_by_group: dict[str, dict[str, np.ndarray]] = {}
+    per_class_boot: dict[str, dict[int, np.ndarray]] = {}
     for group, df in preds.groupby("group", sort=True):
         g = str(group)
         n = int(len(df))
@@ -212,13 +339,32 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
             if g_cal_warn:
                 warnings.append(f"group {g!r} {g_cal_warn}")
 
+        boot_metrics: dict[str, np.ndarray] = {}
+        if rng is not None and n > 0:
+            boot_metrics, g_cls_boot = _bootstrap_group_arrays(
+                yt.to_numpy(dtype=int),
+                yp.to_numpy(dtype=int),
+                classes,
+                is_multiclass,
+                n_bootstrap,
+                rng,
+            )
+            boot_by_group[g] = boot_metrics
+            if g_cls_boot:
+                per_class_boot[g] = g_cls_boot
+
         groups[g] = {
             "n": n,
             "accuracy": accuracy,
+            "accuracy_ci": _ci_bounds(boot_metrics.get("accuracy")),
             "recall": recall,
+            "recall_ci": _ci_bounds(boot_metrics.get("recall")),
             "precision": precision,
+            "precision_ci": _ci_bounds(boot_metrics.get("precision")),
             "fpr": fpr,
+            "fpr_ci": _ci_bounds(boot_metrics.get("fpr")),
             "selection_rate": selection_rate,
+            "selection_rate_ci": _ci_bounds(boot_metrics.get("selection_rate")),
             "brier_score": brier_score,
             "ece": ece,
             "calibration_curve": calibration_curve,
@@ -245,6 +391,7 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
             warnings.append(f"{label}: not computed ({len(vals)} usable group(s))")
             return {
                 "gap": None,
+                "gap_ci": None,
                 "worse_group": None,
                 "better_group": None,
                 "group_values": group_values,
@@ -257,8 +404,14 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
         else:
             worse, better = lower, higher
         gap = vals[higher] - vals[lower]
+        gap_ci = (
+            _bootstrap_gap_ci({g: boot_by_group[g][key] for g in vals if g in boot_by_group})
+            if rng is not None
+            else None
+        )
         return {
             "gap": _as_float(gap),
+            "gap_ci": gap_ci,
             "worse_group": worse,
             "better_group": better,
             "group_values": group_values,
@@ -273,7 +426,7 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
             warnings.append(
                 f"demographic parity (selection rate): not computed ({len(per_class_sel)} usable group(s))"
             )
-            dp_gap = {"gap": None, "worse_group": None, "better_group": None,
+            dp_gap = {"gap": None, "gap_ci": None, "worse_group": None, "better_group": None,
                       "group_values": []}
         else:
             best_dp: tuple[float, str, str, dict[str, float]] | None = None
@@ -287,7 +440,7 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
                 if best_dp is None or g_val > best_dp[0]:
                     best_dp = (g_val, lower, higher, vals)
             if best_dp is None:
-                dp_gap = {"gap": None, "worse_group": None, "better_group": None,
+                dp_gap = {"gap": None, "gap_ci": None, "worse_group": None, "better_group": None,
                           "group_values": []}
             else:
                 g_val, lower, higher, vals = best_dp
@@ -300,6 +453,11 @@ def compute_group_metrics(preds: pd.DataFrame, min_n: int = 30, n_bins: int = 10
                 ]
                 dp_gap = {
                     "gap": _as_float(g_val),
+                    "gap_ci": (
+                        _bootstrap_multiclass_dp_ci(per_class_boot, classes)
+                        if rng is not None
+                        else None
+                    ),
                     "worse_group": lower,
                     "better_group": higher,
                     "group_values": group_values,
@@ -355,9 +513,16 @@ def main() -> None:
     min_n = int(config.get("min_n", DEFAULTS["min_n"]) or DEFAULTS["min_n"])
     n_bins = int(config.get("calibration_bins", DEFAULTS["n_bins"]) or DEFAULTS["n_bins"])
     n_bins = max(2, min(n_bins, 50))
+    raw_boot = config.get("n_bootstrap", DEFAULTS["n_bootstrap"])
+    n_bootstrap = DEFAULTS["n_bootstrap"] if raw_boot is None else max(0, int(raw_boot))
+    raw_seed = config.get("random_state", DEFAULTS["random_state"])
+    random_state = DEFAULTS["random_state"] if raw_seed is None else int(raw_seed)
 
     preds = pd.read_csv("/data/predictions.csv")
-    metrics = compute_group_metrics(preds, min_n=min_n, n_bins=n_bins)
+    metrics = compute_group_metrics(
+        preds, min_n=min_n, n_bins=n_bins,
+        n_bootstrap=n_bootstrap, random_state=random_state,
+    )
 
     # Model name is a label only: from model_metrics.json (Mode A) if present.
     model = "predictions"
