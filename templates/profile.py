@@ -30,10 +30,22 @@ def find_data_path():
     return csvs[0]
 
 
+def _resolve_sensitive_cols(raw) -> list[str]:
+    if isinstance(raw, list):
+        cols = [str(c).strip() for c in raw if str(c).strip()]
+        if len(cols) > 2:
+            raise ValueError("at most 2 sensitive columns are supported")
+        return cols or ["group"]
+    if isinstance(raw, str) and raw.strip():
+        return [raw.strip()]
+    return ["group"]
+
+
 def main():
     config = load_config()
     target_col = config.get("target_col", "target") or "target"
-    sensitive_col = config.get("sensitive_col", "group") or "group"
+    sensitive_cols = _resolve_sensitive_cols(config.get("sensitive_col", "group"))
+    sensitive_out = sensitive_cols[0] if len(sensitive_cols) == 1 else sensitive_cols
 
     DATA = find_data_path()
     df = pd.read_csv(DATA)
@@ -52,11 +64,17 @@ def main():
     else:
         target_counts = {}
         warnings.append(f"target column {target_col!r} not found")
-    if sensitive_col in df.columns:
-        group_counts = {str(k): int(v) for k, v in df[sensitive_col].value_counts().items()}
+    missing_sens = [c for c in sensitive_cols if c not in df.columns]
+    if not missing_sens:
+        if len(sensitive_cols) == 1:
+            groups = df[sensitive_cols[0]].astype(str)
+        else:
+            groups = df[sensitive_cols[0]].astype(str) + " | " + df[sensitive_cols[1]].astype(str)
+        group_counts = {str(k): int(v) for k, v in groups.value_counts().items()}
     else:
         group_counts = {}
-        warnings.append(f"sensitive column {sensitive_col!r} not found")
+        for col in missing_sens:
+            warnings.append(f"sensitive column {col!r} not found")
 
     if len(target_counts) < 2:
         warnings.append("target has fewer than 2 classes")
@@ -75,7 +93,7 @@ def main():
         "warnings": warnings,
         "data_file": DATA.rsplit("/", 1)[-1],
         "target_col": target_col,
-        "sensitive_col": sensitive_col,
+        "sensitive_col": sensitive_out,
     }
 
     with open(OUT, "w") as fh:
