@@ -514,6 +514,26 @@ class TestPipelineCache:
         monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
         monkeypatch.setenv("SANDBOX_MODE", "local")
 
+    def test_cache_write_failure_preserves_existing_entry(self, offline_env, monkeypatch):
+        cache_key = "f" * 64
+        step_dir = pipeline._cache_dir(cache_key, "profile")
+        step_dir.mkdir(parents=True)
+        cached_profile = step_dir / "profile.json"
+        original = b'{"version":"existing"}'
+        cached_profile.write_bytes(original)
+
+        def fail_replace(source, destination):
+            raise OSError("replacement failed")
+
+        monkeypatch.setattr(pipeline.os, "replace", fail_replace)
+        with pytest.raises(OSError, match="replacement failed"):
+            pipeline._save_cached_step(
+                cache_key, "profile", {"profile.json": b'{"version":"new"}'}
+            )
+
+        assert cached_profile.read_bytes() == original
+        assert list(step_dir.glob(".profile.json.*.tmp")) == []
+
     def test_cache_key_deterministic_and_ignores_thresholds(self):
         data = b"a,b,target,group\n1,2,0,A\n"
         cfg1 = {"mode": "train", "target_col": "target", "sensitive_col": "group",
